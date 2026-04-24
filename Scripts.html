@@ -1,0 +1,577 @@
+<script>
+  const appState = {
+    filterOptions: { districts: [], rivers: [], stations: [], events: [] },
+    dashboard: null,
+    charts: {},
+  };
+
+  document.addEventListener('DOMContentLoaded', initializeApp);
+
+  async function initializeApp() {
+    if (!window.google || !google.script || !google.script.run) {
+      showToast('หน้านี้ต้องเปิดจาก Google Apps Script หรือ Sidebar ของ Google Sheet');
+      return;
+    }
+
+    setDefaultFormValues();
+    bindEvents();
+
+    try {
+      const bootstrap = await runServer('getAppBootstrap', getFilters());
+      appState.filterOptions = bootstrap.filterOptions;
+      appState.dashboard = bootstrap.dashboard;
+      document.getElementById('provinceName').textContent = bootstrap.provinceName;
+      hydrateSelects();
+      renderDashboard(bootstrap.dashboard);
+    } catch (error) {
+      showToast(error.message || 'โหลดข้อมูลไม่สำเร็จ');
+    }
+  }
+
+  function bindEvents() {
+    document.getElementById('refreshButton').addEventListener('click', refreshDashboard);
+    document.getElementById('resetButton').addEventListener('click', resetFilters);
+    document.getElementById('viewMode').addEventListener('change', toggleDateField);
+    document.getElementById('waterLogForm').addEventListener('submit', handleWaterLogSubmit);
+    document.getElementById('rainEventForm').addEventListener('submit', handleRainEventSubmit);
+  }
+
+  function setDefaultFormValues() {
+    const now = new Date();
+    const localDate = now.toISOString().slice(0, 10);
+    const localTime = now.toTimeString().slice(0, 5);
+    document.getElementById('selectedDate').value = localDate;
+    document.querySelector('#waterLogForm [name="observationDate"]').value = localDate;
+    document.querySelector('#waterLogForm [name="observationTime"]').value = localTime;
+    document.querySelector('#rainEventForm [name="startDate"]').value = localDate;
+    toggleDateField();
+  }
+
+  function getFilters() {
+    return {
+      viewMode: document.getElementById('viewMode').value || 'latest',
+      selectedDate: document.getElementById('selectedDate').value || '',
+      district: document.getElementById('district').value || 'all',
+      riverName: document.getElementById('riverName').value || 'all',
+      eventId: document.getElementById('eventId').value || 'all',
+    };
+  }
+
+  function resetFilters() {
+    document.getElementById('viewMode').value = 'latest';
+    document.getElementById('eventId').value = 'all';
+    document.getElementById('district').value = 'all';
+    document.getElementById('riverName').value = 'all';
+    document.getElementById('selectedDate').value = new Date().toISOString().slice(0, 10);
+    toggleDateField();
+    refreshDashboard();
+  }
+
+  function toggleDateField() {
+    const viewMode = document.getElementById('viewMode').value;
+    const dateField = document.getElementById('dateField');
+    dateField.style.display = viewMode === 'date' ? 'grid' : 'none';
+  }
+
+  async function refreshDashboard() {
+    const button = document.getElementById('refreshButton');
+    button.disabled = true;
+    button.textContent = 'กำลังอัปเดต...';
+
+    try {
+      const dashboard = await runServer('getDashboardData', getFilters());
+      appState.dashboard = dashboard;
+      renderDashboard(dashboard);
+    } catch (error) {
+      showToast(error.message || 'อัปเดตแดชบอร์ดไม่สำเร็จ');
+    } finally {
+      button.disabled = false;
+      button.textContent = 'อัปเดตแดชบอร์ด';
+    }
+  }
+
+  function hydrateSelects() {
+    populateSelect(
+      document.getElementById('district'),
+      [{ value: 'all', label: 'ทุกอำเภอ' }].concat(
+        appState.filterOptions.districts.map((item) => ({ value: item, label: item })),
+      ),
+    );
+    populateSelect(
+      document.getElementById('riverName'),
+      [{ value: 'all', label: 'ทุกลำน้ำ' }].concat(
+        appState.filterOptions.rivers.map((item) => ({ value: item, label: item })),
+      ),
+    );
+    populateSelect(
+      document.getElementById('eventId'),
+      [{ value: 'all', label: 'ทั้งหมด' }].concat(
+        appState.filterOptions.events.map((item) => ({
+          value: item.event_id,
+          label: `${item.event_name} (${formatShortDate(item.start_date)})`,
+        })),
+      ),
+    );
+    populateSelect(
+      document.getElementById('stationId'),
+      appState.filterOptions.stations.map((item) => ({
+        value: item.station_id,
+        label: `${item.station_name} | ${item.river_name} | ${item.district}`,
+      })),
+      true,
+    );
+    populateSelect(
+      document.getElementById('logEventId'),
+      [{ value: '', label: 'ไม่ระบุ' }].concat(
+        appState.filterOptions.events.map((item) => ({
+          value: item.event_id,
+          label: `${item.event_name} (${formatShortDate(item.start_date)})`,
+        })),
+      ),
+    );
+  }
+
+  function populateSelect(selectElement, options, addPlaceholder) {
+    const currentValue = selectElement.value;
+    selectElement.innerHTML = '';
+
+    if (addPlaceholder) {
+      const placeholderOption = document.createElement('option');
+      placeholderOption.value = '';
+      placeholderOption.textContent = 'เลือก...';
+      selectElement.appendChild(placeholderOption);
+    }
+
+    options.forEach((option) => {
+      const node = document.createElement('option');
+      node.value = option.value;
+      node.textContent = option.label;
+      selectElement.appendChild(node);
+    });
+
+    if ([...selectElement.options].some((item) => item.value === currentValue)) {
+      selectElement.value = currentValue;
+    }
+  }
+
+  function renderDashboard(dashboard) {
+    renderKpis(dashboard.summary);
+    renderStatusChart(dashboard.charts.statusCounts);
+    renderDistrictChart(dashboard.charts.districtSummary);
+    renderHistoryChart(dashboard.charts.history);
+    renderRiverSummary(dashboard.riverSummary);
+    renderEvents(dashboard.recentEvents);
+    renderTable(dashboard.stations);
+    document.getElementById('lastUpdatedText').textContent =
+      dashboard.summary.lastUpdatedAt || 'ยังไม่มีข้อมูลบันทึก';
+  }
+
+  function renderKpis(summary) {
+    const cards = [
+      {
+        title: 'สถานีทั้งหมด',
+        value: summary.totalStations,
+        note: `${summary.updatedStations} สถานีมีข้อมูลล่าสุด`,
+      },
+      {
+        title: 'วิกฤติ',
+        value: summary.criticalCount,
+        note: 'ระดับน้ำถึงหรือเกินธงแดง',
+      },
+      {
+        title: 'แจ้งเตือน',
+        value: summary.warningCount,
+        note: 'ระดับน้ำอยู่ช่วงธงเหลือง',
+      },
+      {
+        title: 'ปกติ',
+        value: summary.normalCount,
+        note: 'ยังต่ำกว่าระดับเฝ้าระวัง',
+      },
+      {
+        title: 'ฝนสูงสุด 24 ชม.',
+        value: `${formatNumber(summary.maxRainfall24h)} มม.`,
+        note: summary.maxRainfallStation || 'ยังไม่มีข้อมูลฝน',
+      },
+      {
+        title: 'ใกล้วิกฤติมากสุด',
+        value: summary.closestCriticalStation || '-',
+        note:
+          summary.closestCriticalGap === '' || summary.closestCriticalGap === undefined
+            ? 'ยังไม่มีข้อมูล'
+            : `ห่างธงแดง ${formatSignedGap(summary.closestCriticalGap)} ม.`,
+      },
+    ];
+
+    document.getElementById('kpiGrid').innerHTML = cards
+      .map(
+        (card) => `
+          <article class="kpi-card">
+            <p>${card.title}</p>
+            <strong>${card.value}</strong>
+            <small>${card.note}</small>
+          </article>
+        `,
+      )
+      .join('');
+  }
+
+  function renderStatusChart(series) {
+    destroyChart('statusChart');
+    appState.charts.statusChart = new Chart(document.getElementById('statusChart'), {
+      type: 'doughnut',
+      data: {
+        labels: series.labels,
+        datasets: [{
+          data: series.values,
+          backgroundColor: ['#c2410c', '#d97706', '#15803d', '#94a3b8'],
+          borderWidth: 0,
+        }],
+      },
+      options: {
+        responsive: true,
+        plugins: {
+          legend: { position: 'bottom' },
+        },
+      },
+    });
+  }
+
+  function renderDistrictChart(series) {
+    destroyChart('districtChart');
+    appState.charts.districtChart = new Chart(document.getElementById('districtChart'), {
+      type: 'bar',
+      data: {
+        labels: series.map((item) => item.district),
+        datasets: [
+          {
+            label: 'วิกฤติ',
+            data: series.map((item) => item.critical),
+            backgroundColor: '#c2410c',
+            borderRadius: 8,
+          },
+          {
+            label: 'แจ้งเตือน',
+            data: series.map((item) => item.warning),
+            backgroundColor: '#d97706',
+            borderRadius: 8,
+          },
+          {
+            label: 'ปกติ',
+            data: series.map((item) => item.normal),
+            backgroundColor: '#15803d',
+            borderRadius: 8,
+          },
+        ],
+      },
+      options: {
+        responsive: true,
+        scales: {
+          x: { stacked: true },
+          y: { stacked: true, beginAtZero: true, ticks: { precision: 0 } },
+        },
+      },
+    });
+  }
+
+  function renderHistoryChart(series) {
+    destroyChart('historyChart');
+    appState.charts.historyChart = new Chart(document.getElementById('historyChart'), {
+      type: 'line',
+      data: {
+        labels: series.map((item) => item.label),
+        datasets: [
+          {
+            label: 'วิกฤติ',
+            data: series.map((item) => item.critical),
+            borderColor: '#c2410c',
+            backgroundColor: 'rgba(194, 65, 12, 0.14)',
+            tension: 0.28,
+            fill: true,
+          },
+          {
+            label: 'แจ้งเตือน',
+            data: series.map((item) => item.warning),
+            borderColor: '#d97706',
+            backgroundColor: 'rgba(217, 119, 6, 0.08)',
+            tension: 0.28,
+            fill: true,
+          },
+          {
+            label: 'ปกติ',
+            data: series.map((item) => item.normal),
+            borderColor: '#15803d',
+            backgroundColor: 'rgba(21, 128, 61, 0.08)',
+            tension: 0.28,
+            fill: false,
+          },
+        ],
+      },
+      options: {
+        responsive: true,
+        scales: {
+          y: { beginAtZero: true, ticks: { precision: 0 } },
+        },
+      },
+    });
+  }
+
+  function renderRiverSummary(items) {
+    const container = document.getElementById('riverSummary');
+    if (!items.length) {
+      container.innerHTML = `<div class="empty-state">ยังไม่มีข้อมูลลำน้ำตามตัวกรองที่เลือก</div>`;
+      return;
+    }
+
+    container.innerHTML = `<div class="river-list">${items
+      .map((item) => {
+        const total = item.total || 1;
+        return `
+          <article class="river-item">
+            <div class="river-topline">
+              <div>
+                <h3>${item.river_name}</h3>
+                <div class="river-meta">
+                  <span>ทั้งหมด ${item.total} สถานี</span>
+                  <span>วิกฤติ ${item.critical}</span>
+                  <span>แจ้งเตือน ${item.warning}</span>
+                </div>
+              </div>
+              <span class="badge ${getBadgeClass(item.critical, item.warning, item.normal)}">${getRiverStatusLabel(item)}</span>
+            </div>
+            <div class="river-bars">
+              ${renderRiverBar('วิกฤติ', item.critical, total, 'critical')}
+              ${renderRiverBar('เตือน', item.warning, total, 'warning')}
+              ${renderRiverBar('ปกติ', item.normal, total, 'normal')}
+            </div>
+          </article>
+        `;
+      })
+      .join('')}</div>`;
+  }
+
+  function renderRiverBar(label, value, total, tone) {
+    return `
+      <div class="bar-line">
+        <span>${label}</span>
+        <div class="bar-track">
+          <div class="bar-fill ${tone}" style="width:${Math.round((value / total) * 100)}%"></div>
+        </div>
+        <strong>${value}</strong>
+      </div>
+    `;
+  }
+
+  function renderEvents(items) {
+    const container = document.getElementById('eventSummary');
+    if (!items.length) {
+      container.innerHTML = `<div class="empty-state">ยังไม่มีเหตุการณ์ฝนตกหนักที่บันทึกไว้</div>`;
+      return;
+    }
+
+    container.innerHTML = `<div class="event-list">${items
+      .map(
+        (item) => `
+          <article class="event-item">
+            <div class="event-topline">
+              <div>
+                <h3>${item.event_name}</h3>
+                <div class="event-meta">
+                  <span>${formatShortDate(item.start_date)}${item.end_date ? ` - ${formatShortDate(item.end_date)}` : ''}</span>
+                  <span>${item.district_scope || 'ไม่ระบุพื้นที่'}</span>
+                </div>
+              </div>
+              <span class="badge ${eventSeverityClass(item.severity_level)}">${item.severity_level}</span>
+            </div>
+            <div class="event-meta">
+              <span>สถานีที่ผูกข้อมูล ${item.linked_station_count} จุด</span>
+              <span>ฝนสูงสุด 24 ชม. ${formatNumber(item.max_rainfall_24h_mm)} มม.</span>
+              <span>ฝนสะสมรวม ${formatNumber(item.rainfall_total_mm)} มม.</span>
+            </div>
+            <p class="muted">${item.summary || 'ไม่มีสรุปเหตุการณ์'}</p>
+          </article>
+        `,
+      )
+      .join('')}</div>`;
+  }
+
+  function renderTable(rows) {
+    const container = document.getElementById('stationTable');
+    if (!rows.length) {
+      container.innerHTML = `<div class="empty-state">ไม่พบสถานีตามตัวกรองที่เลือก</div>`;
+      return;
+    }
+
+    container.innerHTML = `
+      <table>
+        <thead>
+          <tr>
+            <th>สถานี</th>
+            <th>ลำน้ำ / พื้นที่</th>
+            <th>ระดับน้ำ</th>
+            <th>เทียบระดับเตือน</th>
+            <th>ฝน 24 ชม.</th>
+            <th>สถานะ</th>
+            <th>เวลาอัปเดต</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${rows
+            .map(
+              (row) => `
+                <tr>
+                  <td>
+                    <div class="station-name">${row.station_name}</div>
+                    <div class="station-sub">${row.station_id}</div>
+                  </td>
+                  <td>
+                    <div>${row.river_name}</div>
+                    <div class="station-sub">${row.district} / ${row.subdistrict}</div>
+                  </td>
+                  <td>${row.water_level_msl_m === '' ? '-' : `${formatNumber(row.water_level_msl_m)} ม.`}</td>
+                  <td>
+                    <div class="muted">ธงแดง ${formatNumber(row.red_level_msl_m)} ม.</div>
+                    <div class="muted">ห่าง ${formatSignedGap(row.difference_to_red_m)} ม.</div>
+                  </td>
+                  <td>${row.rainfall_24h_mm === '' ? '-' : `${formatNumber(row.rainfall_24h_mm)} มม.`}</td>
+                  <td><span class="badge ${statusToClass(row.alert_status)}">${row.alert_label}</span></td>
+                  <td>
+                    <div>${row.observation_datetime || '-'}</div>
+                    <div class="station-sub">${row.event_name || row.note || ''}</div>
+                  </td>
+                </tr>
+              `,
+            )
+            .join('')}
+        </tbody>
+      </table>
+    `;
+  }
+
+  async function handleWaterLogSubmit(event) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const payload = Object.fromEntries(new FormData(form).entries());
+    try {
+      const result = await runServer('saveWaterLog', payload);
+      showToast(`${result.message} | ${result.stationName} อยู่ในสถานะ ${result.alertLabel}`);
+      await reloadAllData();
+      form.querySelector('[name="waterLevelMslM"]').value = '';
+      form.querySelector('[name="rainfall24hMm"]').value = '';
+      form.querySelector('[name="impactSummary"]').value = '';
+      form.querySelector('[name="note"]').value = '';
+    } catch (error) {
+      showToast(error.message || 'บันทึกข้อมูลระดับน้ำไม่สำเร็จ');
+    }
+  }
+
+  async function handleRainEventSubmit(event) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const payload = Object.fromEntries(new FormData(form).entries());
+    try {
+      const result = await runServer('saveRainEvent', payload);
+      showToast(`${result.message}: ${result.eventName}`);
+      form.reset();
+      form.querySelector('[name="startDate"]').value = new Date().toISOString().slice(0, 10);
+      await reloadAllData();
+      document.getElementById('eventId').value = result.eventId;
+      document.getElementById('logEventId').value = result.eventId;
+    } catch (error) {
+      showToast(error.message || 'บันทึกเหตุการณ์ไม่สำเร็จ');
+    }
+  }
+
+  async function reloadAllData() {
+    const bootstrap = await runServer('getAppBootstrap', getFilters());
+    appState.filterOptions = bootstrap.filterOptions;
+    appState.dashboard = bootstrap.dashboard;
+    hydrateSelects();
+    renderDashboard(bootstrap.dashboard);
+  }
+
+  function runServer(functionName, payload) {
+    return new Promise((resolve, reject) => {
+      google.script.run
+        .withSuccessHandler(resolve)
+        .withFailureHandler((error) => reject(new Error(error.message || error)))
+        [functionName](payload);
+    });
+  }
+
+  function destroyChart(chartKey) {
+    if (appState.charts[chartKey]) {
+      appState.charts[chartKey].destroy();
+    }
+  }
+
+  function statusToClass(status) {
+    return {
+      critical: 'critical',
+      warning: 'warning',
+      normal: 'normal',
+      no_data: 'no-data',
+    }[status] || 'no-data';
+  }
+
+  function getBadgeClass(critical, warning, normal) {
+    if (critical > 0) return 'critical';
+    if (warning > 0) return 'warning';
+    if (normal > 0) return 'normal';
+    return 'no-data';
+  }
+
+  function getRiverStatusLabel(item) {
+    if (item.critical > 0) return 'มีจุดวิกฤติ';
+    if (item.warning > 0) return 'มีจุดแจ้งเตือน';
+    if (item.normal > 0) return 'อยู่ในเกณฑ์ปกติ';
+    return 'ยังไม่มีข้อมูล';
+  }
+
+  function eventSeverityClass(severity) {
+    if (severity === 'วิกฤติ') return 'critical';
+    if (severity === 'เฝ้าระวังสูง') return 'warning';
+    return 'normal';
+  }
+
+  function formatNumber(value) {
+    if (value === '' || value === null || value === undefined || Number.isNaN(Number(value))) {
+      return '-';
+    }
+    return Number(value).toLocaleString('th-TH', {
+      minimumFractionDigits: Number(value) % 1 === 0 ? 0 : 1,
+      maximumFractionDigits: 2,
+    });
+  }
+
+  function formatSignedGap(value) {
+    if (value === '' || value === null || value === undefined || Number.isNaN(Number(value))) {
+      return '-';
+    }
+    const numeric = Number(value);
+    if (numeric < 0) {
+      return `เกิน ${Math.abs(numeric).toLocaleString('th-TH', { maximumFractionDigits: 2 })}`;
+    }
+    return numeric.toLocaleString('th-TH', { maximumFractionDigits: 2 });
+  }
+
+  function formatShortDate(value) {
+    if (!value) return '-';
+    const date = new Date(`${value}T00:00:00`);
+    if (Number.isNaN(date.getTime())) return value;
+    return date.toLocaleDateString('th-TH', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    });
+  }
+
+  let toastTimer = null;
+  function showToast(message) {
+    const toast = document.getElementById('toast');
+    toast.textContent = message;
+    toast.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toast.classList.remove('show'), 3200);
+  }
+</script>
