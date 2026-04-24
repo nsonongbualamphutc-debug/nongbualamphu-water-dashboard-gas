@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="th">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>แดชบอร์ดสถานการณ์น้ำจังหวัดหนองบัวลำภู</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@400;500;600;700&family=Sarabun:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <?!= include('Styles'); ?>
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="hero">
+        <div>
+          <p class="eyebrow">Provincial Water Situation Monitor</p>
+          <h1>แดชบอร์ดสถานการณ์น้ำจังหวัดหนองบัวลำภู</h1>
+          <p class="hero-copy">
+            สรุประดับน้ำรายสถานี ติดตามเหตุฝนตกหนัก และบันทึกข้อมูลภาคสนามได้ในหน้าเดียว
+          </p>
+        </div>
+        <div class="hero-meta">
+          <div class="hero-stat">
+            <span class="hero-stat-label">จังหวัด</span>
+            <strong id="provinceName">หนองบัวลำภู</strong>
+          </div>
+          <div class="hero-stat">
+            <span class="hero-stat-label">อัปเดตล่าสุด</span>
+            <strong id="lastUpdatedText">รอข้อมูล</strong>
+          </div>
+          <div class="legend-inline">
+            <span class="badge critical">วิกฤติ</span>
+            <span class="badge warning">แจ้งเตือน</span>
+            <span class="badge normal">ปกติ</span>
+            <span class="badge no-data">ยังไม่มีข้อมูล</span>
+          </div>
+        </div>
+      </header>
+
+      <section class="panel filter-panel">
+        <div class="section-head">
+          <h2>ตัวกรองมุมมอง</h2>
+          <p>เลือกดูสถานการณ์ล่าสุด รายวัน หรือเฉพาะเหตุการณ์ฝนตกหนัก</p>
+        </div>
+        <div class="filter-grid">
+          <label>
+            <span>โหมดการดูข้อมูล</span>
+            <select id="viewMode">
+              <option value="latest">ข้อมูลล่าสุด</option>
+              <option value="date">ตามวันที่</option>
+              <option value="event">ตามเหตุการณ์</option>
+            </select>
+          </label>
+          <label id="dateField">
+            <span>วันที่ที่ต้องการดู</span>
+            <input id="selectedDate" type="date" />
+          </label>
+          <label>
+            <span>เหตุการณ์ฝนตกหนัก</span>
+            <select id="eventId">
+              <option value="all">ทั้งหมด</option>
+            </select>
+          </label>
+          <label>
+            <span>อำเภอ</span>
+            <select id="district">
+              <option value="all">ทุกอำเภอ</option>
+            </select>
+          </label>
+          <label>
+            <span>ลำน้ำ</span>
+            <select id="riverName">
+              <option value="all">ทุกลำน้ำ</option>
+            </select>
+          </label>
+        </div>
+        <div class="filter-actions">
+          <button class="btn-primary" id="refreshButton" type="button">อัปเดตแดชบอร์ด</button>
+          <button class="btn-secondary" id="resetButton" type="button">ล้างตัวกรอง</button>
+        </div>
+      </section>
+
+      <section class="kpi-grid" id="kpiGrid"></section>
+
+      <section class="dashboard-grid">
+        <article class="panel chart-panel">
+          <div class="section-head">
+            <h2>สัดส่วนสถานะล่าสุด</h2>
+            <p>แสดงจำนวนสถานีตามระดับความรุนแรง</p>
+          </div>
+          <canvas id="statusChart"></canvas>
+        </article>
+
+        <article class="panel chart-panel">
+          <div class="section-head">
+            <h2>สรุปตามอำเภอ</h2>
+            <p>นับจำนวนสถานีวิกฤติ แจ้งเตือน และปกติ</p>
+          </div>
+          <canvas id="districtChart"></canvas>
+        </article>
+
+        <article class="panel chart-panel span-2">
+          <div class="section-head">
+            <h2>แนวโน้มย้อนหลัง 7 วัน</h2>
+            <p>เปรียบเทียบจำนวนสถานีวิกฤติและสถานีแจ้งเตือนรายวัน</p>
+          </div>
+          <canvas id="historyChart"></canvas>
+        </article>
+
+        <article class="panel">
+          <div class="section-head">
+            <h2>ภาพรวมตามลำน้ำ</h2>
+            <p>ดูจุดเสี่ยงในแต่ละลำน้ำอย่างรวดเร็ว</p>
+          </div>
+          <div id="riverSummary"></div>
+        </article>
+
+        <article class="panel">
+          <div class="section-head">
+            <h2>เหตุการณ์ฝนตกหนักล่าสุด</h2>
+            <p>ใช้สำหรับสลับดูสถานการณ์ ณ วันเกิดเหตุ</p>
+          </div>
+          <div id="eventSummary"></div>
+        </article>
+      </section>
+
+      <section class="panel table-panel">
+        <div class="section-head">
+          <h2>รายการสถานี</h2>
+          <p>จัดเรียงจากสถานีที่มีความเสี่ยงมากที่สุดขึ้นก่อน</p>
+        </div>
+        <div class="table-wrap" id="stationTable"></div>
+      </section>
+
+      <section class="forms-grid">
+        <article class="panel">
+          <div class="section-head">
+            <h2>บันทึกข้อมูลระดับน้ำ</h2>
+            <p>ใช้กรอกข้อมูลปัจจุบัน หรือเชื่อมโยงกับเหตุการณ์ฝนตกหนักที่สร้างไว้</p>
+          </div>
+          <form id="waterLogForm" class="form-grid">
+            <label>
+              <span>วันที่สังเกตการณ์</span>
+              <input name="observationDate" type="date" required />
+            </label>
+            <label>
+              <span>เวลา</span>
+              <input name="observationTime" type="time" required />
+            </label>
+            <label class="span-2">
+              <span>สถานี</span>
+              <select name="stationId" id="stationId" required></select>
+            </label>
+            <label>
+              <span>ระดับน้ำ (เมตร รทก.)</span>
+              <input name="waterLevelMslM" type="number" step="0.01" required />
+            </label>
+            <label>
+              <span>ฝนสะสม 24 ชม. (มม.)</span>
+              <input name="rainfall24hMm" type="number" step="0.01" />
+            </label>
+            <label>
+              <span>แนวโน้มน้ำ</span>
+              <select name="waterTrend">
+                <option value="เพิ่มขึ้น">เพิ่มขึ้น</option>
+                <option value="ทรงตัว" selected>ทรงตัว</option>
+                <option value="ลดลง">ลดลง</option>
+              </select>
+            </label>
+            <label>
+              <span>เชื่อมกับเหตุการณ์</span>
+              <select name="eventId" id="logEventId">
+                <option value="">ไม่ระบุ</option>
+              </select>
+            </label>
+            <label class="span-2">
+              <span>พื้นที่ได้รับผลกระทบ</span>
+              <input name="affectedArea" type="text" placeholder="เช่น บ้านโคกเจริญ ม.2" />
+            </label>
+            <label class="span-2">
+              <span>สรุปผลกระทบ</span>
+              <textarea name="impactSummary" rows="3" placeholder="เช่น น้ำเริ่มล้นตลิ่งบางจุด และให้เฝ้าระวังพื้นที่ต่ำ"></textarea>
+            </label>
+            <label>
+              <span>ผู้รายงาน</span>
+              <input name="reporterName" type="text" />
+            </label>
+            <label>
+              <span>หน่วยงาน</span>
+              <input name="reporterUnit" type="text" />
+            </label>
+            <label class="span-2">
+              <span>ลิงก์รูปภาพ</span>
+              <input name="photoUrl" type="url" placeholder="https://..." />
+            </label>
+            <label class="span-2">
+              <span>หมายเหตุเพิ่มเติม</span>
+              <textarea name="note" rows="2"></textarea>
+            </label>
+            <div class="form-actions span-2">
+              <button class="btn-primary" type="submit">บันทึกข้อมูลระดับน้ำ</button>
+            </div>
+          </form>
+        </article>
+
+        <article class="panel">
+          <div class="section-head">
+            <h2>บันทึกเหตุฝนตกหนัก</h2>
+            <p>สร้างเหตุการณ์ไว้ก่อน แล้วค่อยผูกข้อมูลสถานีเข้ากับเหตุการณ์นั้น</p>
+          </div>
+          <form id="rainEventForm" class="form-grid">
+            <label class="span-2">
+              <span>ชื่อเหตุการณ์</span>
+              <input name="eventName" type="text" required placeholder="เช่น ฝนตกหนักต่อเนื่อง 24-25 เม.ย. 2569" />
+            </label>
+            <label>
+              <span>วันที่เริ่ม</span>
+              <input name="startDate" type="date" required />
+            </label>
+            <label>
+              <span>วันที่สิ้นสุด</span>
+              <input name="endDate" type="date" />
+            </label>
+            <label>
+              <span>ระดับความรุนแรง</span>
+              <select name="severityLevel">
+                <option value="เฝ้าระวัง">เฝ้าระวัง</option>
+                <option value="เฝ้าระวังสูง">เฝ้าระวังสูง</option>
+                <option value="วิกฤติ">วิกฤติ</option>
+              </select>
+            </label>
+            <label>
+              <span>พื้นที่ครอบคลุม</span>
+              <input name="districtScope" type="text" placeholder="เช่น นาวัง, นากลาง" />
+            </label>
+            <label class="span-2">
+              <span>ฝนสะสมรวม (มม.)</span>
+              <input name="rainfallTotalMm" type="number" step="0.01" />
+            </label>
+            <label class="span-2">
+              <span>สรุปเหตุการณ์</span>
+              <textarea name="summary" rows="4" placeholder="เช่น ฝนตกหนักช่วงกลางคืน ทำให้หลายพื้นที่น้ำเพิ่มเร็ว"></textarea>
+            </label>
+            <label class="span-2">
+              <span>ผู้บันทึก</span>
+              <input name="createdBy" type="text" />
+            </label>
+            <div class="form-actions span-2">
+              <button class="btn-primary warm" type="submit">บันทึกเหตุการณ์ฝนตกหนัก</button>
+            </div>
+          </form>
+        </article>
+      </section>
+    </div>
+
+    <div class="toast" id="toast"></div>
+    <?!= include('Scripts'); ?>
+  </body>
+</html>
